@@ -1,0 +1,107 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  DEPLOY_PATH: /opt/myapp
+
+
+jobs:
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.10"
+
+      # --- Кэширование ---
+
+      - name: Cache turbo
+        uses: actions/cache@v4
+        with:
+          path: .turbo
+          key: turbo-${{ github.sha }}
+          restore-keys: turbo-
+
+      - name: Cache node_modules
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: "**/node_modules"
+          key: deps-${{ hashFiles('bun.lock') }}
+          restore-keys: deps-
+
+      - name: Install dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: bun install --frozen-lockfile
+
+      # --- Сборка ---
+
+      - name: Build
+        run: bun run build
+
+      # --- Подготовка бандла ---
+
+      - name: Prepare deploy bundle
+        run: |
+          mkdir -p deploy-bundle/api-bundle
+          mkdir -p deploy-bundle/web
+
+
+          # API бандл (index.js + drizzle/*.sql уже скопированы build-скриптом)
+          cp apps/api/dist/index.js deploy-bundle/api-bundle/
+          cp -r apps/api/dist/drizzle deploy-bundle/api-bundle/drizzle
+
+          # Web статика
+          cp -r apps/web/dist/* deploy-bundle/web/
+
+
+          # Инфра-файлы
+          cp deploy/deploy.sh deploy-bundle/
+          cp deploy/docker-compose.yml deploy-bundle/
+          cp deploy/Caddyfile deploy-bundle/
+
+      # --- Деплой: down → copy → up ---
+
+      - name: Stop services and clean old files
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script_stop: true
+          script: |
+            cd ${{ env.DEPLOY_PATH }}
+            docker compose down || true
+            rm -rf api-bundle web
+
+      - name: Copy files to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          source: "deploy-bundle/*"
+          strip_components: 1
+          target: ${{ env.DEPLOY_PATH }}
+          overwrite: true
+
+      - name: Start services
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script_stop: true
+          script: |
+            cd ${{ env.DEPLOY_PATH }}
+            bash deploy.sh

@@ -1,0 +1,33 @@
+your-domain.example.com {
+    # API — proxy to Bun container
+    handle /api/* {
+        reverse_proxy api:3000
+    }
+
+    # Health check endpoint
+    handle /health {
+        reverse_proxy api:3000
+    }
+
+    # Web — static files
+    handle {
+        root * /srv/web
+
+        try_files {path} /index.html
+        file_server
+
+        # Static asset caching
+        @static path *.js *.css *.png *.jpg *.jpeg *.gif *.ico *.svg *.woff *.woff2
+        header @static Cache-Control "public, max-age=31536000, immutable"
+    }
+
+    # Compression
+    encode gzip zstd
+
+    # Security headers
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}
